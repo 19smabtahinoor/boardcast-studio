@@ -1,7 +1,7 @@
 // Boardcast Studio — Electron main process
 const {
   app, BrowserWindow, ipcMain, desktopCapturer, dialog, shell, globalShortcut,
-  screen, systemPreferences, protocol, net, safeStorage, session,
+  screen, systemPreferences, protocol, net, safeStorage, session, Notification,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -30,7 +30,8 @@ protocol.registerSchemesAsPrivileged([{
 }]);
 
 // Chromium flags that help capture / encoding quality
-app.commandLine.appendSwitch('enable-features', 'MacLoopbackAudioForScreenShare,PlatformHEVCEncoderSupport');
+// ScreenCaptureKit lets macOS keep capturing a window that sits on another desktop (Space) or in full screen.
+app.commandLine.appendSwitch('enable-features', 'MacLoopbackAudioForScreenShare,PlatformHEVCEncoderSupport,ScreenCaptureKitMacWindow,ScreenCaptureKitMacScreen');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 
@@ -144,13 +145,22 @@ function createOverlay(displayId) {
 
 // ---------- global hotkeys (work while you present in other apps) ----------
 function registerHotkeys() {
-  const send = (action) => { if (mainWin) mainWin.webContents.send('hotkey', action); };
+  const send = (action, data) => { if (mainWin) mainWin.webContents.send('hotkey', action, data); };
   const mod = 'CommandOrControl+Alt';
   for (let i = 1; i <= 9; i++) globalShortcut.register(`${mod}+${i}`, () => send(`scene:${i}`));
   globalShortcut.register(`${mod}+R`, () => send('record:toggle'));
   globalShortcut.register(`${mod}+P`, () => send('record:pause'));
   globalShortcut.register(`${mod}+D`, () => {
     if (overlayWin) overlayWin.close(); else createOverlay();
+  });
+  globalShortcut.register(`${mod}+S`, () => send('source:next'));
+  globalShortcut.register(`${mod}+Shift+S`, () => send('source:prev'));
+  globalShortcut.register(`${mod}+W`, async () => {
+    const win = await frontWindow().catch(() => null);
+    const key = isMac ? '⌘⌥S' : 'Ctrl+Alt+S';
+    if (!win) { notify('No window found', 'Click the window you want to share, then try again.'); return; }
+    send('source:add', win);
+    notify('Added to quick switch', `${win.name}\nPress ${key} to switch between your windows.`);
   });
   globalShortcut.register(`${mod}+M`, () => send('mic:toggle'));
   globalShortcut.register(`${mod}+L`, () => send('stream:toggle'));
@@ -322,23 +332,42 @@ ipcMain.handle('app:info', () => ({
   ffmpeg: ffmpegPath(),
 }));
 
+function ownSourceIds() {
+  const ids = new Set();
+  for (const w of BrowserWindow.getAllWindows()) { try { ids.add(w.getMediaSourceId()); } catch (_) {} }
+  return ids;
+}
+const isOwnSource = (s, own) => own.has(s.id) || /^Boardcast Studio$/.test(s.name) || s.name === 'Boardcast Overlay';
+const mapSource = (s) => ({
+  id: s.id,
+  name: s.name,
+  kind: s.id.startsWith('screen') ? 'screen' : 'window',
+  displayId: s.display_id,
+  thumb: s.thumbnail && !s.thumbnail.isEmpty() ? s.thumbnail.toDataURL() : null,
+  icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : null,
+});
+
 ipcMain.handle('sources:list', async () => {
   const sources = await desktopCapturer.getSources({
     types: ['screen', 'window'],
     thumbnailSize: { width: 400, height: 225 },
     fetchWindowIcons: true,
   });
-  return sources
-    .filter((s) => !/^Boardcast Studio$/.test(s.name) && s.name !== 'Boardcast Overlay')
-    .map((s) => ({
-      id: s.id,
-      name: s.name,
-      kind: s.id.startsWith('screen') ? 'screen' : 'window',
-      displayId: s.display_id,
-      thumb: s.thumbnail && !s.thumbnail.isEmpty() ? s.thumbnail.toDataURL() : null,
-      icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : null,
-    }));
+  const own = ownSourceIds();
+  return sources.filter((s) => !isOwnSource(s, own)).map(mapSource);
 });
+
+// The window list comes front-to-back, so the first one that isn't ours is the window you're looking at.
+async function frontWindow() {
+  const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 400, height: 225 } });
+  const own = ownSourceIds();
+  const s = sources.find((x) => x.name && !isOwnSource(x, own));
+  return s ? mapSource(s) : null;
+}
+
+function notify(title, body) {
+  if (Notification.isSupported()) new Notification({ title, body, silent: true }).show();
+}
 
 ipcMain.handle('store:load', () => readStore());
 ipcMain.handle('store:save', (_e, data) => { writeStore(data); return true; });
@@ -399,6 +428,8 @@ ipcMain.handle('perm:openScreenSettings', () => {
 });
 
 // ---------- lifecycle ----------
+if (process.platform === 'win32') app.setAppUserModelId('app.boardcast.studio');
+
 app.whenReady().then(async () => {
   protocol.handle('app', (req) => {
     const { pathname } = new URL(req.url);

@@ -1,7 +1,7 @@
 {
   "name": "boardcast-studio",
   "productName": "Boardcast Studio",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Record, present, teach and live stream — scenes, camera, screen share, pen annotation and studio voice.",
   "main": "main.js",
   "author": "Boardcast",

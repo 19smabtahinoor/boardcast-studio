@@ -28,6 +28,18 @@ export class Compositor {
     this.scene = scene;
   }
 
+  // Crossfade from whatever is on screen now (used when a scene's source switches).
+  fadeFromCurrent() {
+    if (!this.snap) this.snap = document.createElement('canvas');
+    const c = this.snap;
+    if (c.width !== this.canvas.width || c.height !== this.canvas.height) {
+      c.width = this.canvas.width;
+      c.height = this.canvas.height;
+    }
+    c.getContext('2d').drawImage(this.canvas, 0, 0);
+    this.transition = { image: c, start: performance.now() };
+  }
+
   render() {
     const ctx = this.ctx;
     ctx.setTransform(this.scale, 0, 0, this.scale, 0, 0);
@@ -44,7 +56,8 @@ export class Compositor {
         this.transition = null;
         this.drawScene(ctx, this.scene);
       } else {
-        this.drawScene(ctx, tr.from);
+        if (tr.image) ctx.drawImage(tr.image, 0, 0, LW, LH);
+        else this.drawScene(ctx, tr.from);
         ctx.save();
         ctx.globalAlpha = easeInOut(t);
         this.drawScene(ctx, this.scene);

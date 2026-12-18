@@ -475,3 +475,43 @@ input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 15p
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background-color: rgba(255,255,255,0.16); }
+
+/* ---------- quick switch ---------- */
+.switcher {
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 4px; padding: 4px; border-radius: 12px; max-width: calc(100% - 180px);
+  background: rgba(10, 12, 18, 0.72); backdrop-filter: blur(12px);
+  border: 1px solid var(--line-2); z-index: 6;
+  opacity: 0.55; transition: opacity .2s;
+}
+.stage:hover .switcher, .switcher:hover { opacity: 1; }
+.switcher .sw {
+  display: flex; align-items: center; gap: 7px; min-width: 0; max-width: 200px;
+  height: 28px; padding: 0 10px 0 6px; border-radius: 8px;
+  border: 0; background: transparent; color: var(--text-2); font: 600 12px var(--font); cursor: pointer;
+}
+.switcher .sw span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.switcher .sw i, .sw-row i {
+  font: 700 10.5px var(--mono); font-style: normal; flex: none;
+  width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center;
+  background: var(--panel-2); color: var(--muted);
+}
+.switcher .sw:hover { background: rgba(255,255,255,0.06); color: var(--text); }
+.switcher .sw.on { background: linear-gradient(135deg, #7c6cff, #5b8cff); color: #fff; }
+.switcher .sw.on i { background: rgba(255,255,255,0.22); color: #fff; }
+.switcher .sw.err span { color: #ff8a95; }
+.switcher .sw.add { padding: 0 7px; }
+.switcher .sw.add .ic { width: 15px; height: 15px; }
+
+.sw-list { display: flex; flex-direction: column; gap: 6px; }
+.sw-row {
+  display: flex; gap: 9px; align-items: center; padding: 6px 6px 6px 8px; border-radius: 11px;
+  background: var(--bg); border: 1px solid var(--line); cursor: pointer;
+}
+.sw-row:hover { border-color: var(--line-2); }
+.sw-row.on { border-color: rgba(124, 108, 255, 0.7); box-shadow: 0 0 0 1px rgba(124, 108, 255, 0.35) inset; }
+.sw-row.on i { background: linear-gradient(135deg, #7c6cff, #5b8cff); color: #fff; }
+.sw-row img { width: 54px; height: 30px; object-fit: cover; border-radius: 5px; background: #000; flex: none; }
+.sw-row div { flex: 1; min-width: 0; }
+.sw-row b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; font-size: 12.5px; }
+.sw-row small { color: var(--muted); font-size: 11px; }

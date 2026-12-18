@@ -43,14 +43,22 @@ const activeScene = () => state.scenes.find((s) => s.id === state.activeId) || s
 const selectedLayer = () => activeScene()?.layers.find((l) => l.id === state.selectedLayerId) || null;
 const busy = () => recorder.state !== 'idle' || streamer.state !== 'idle';
 
+// Drawings belong to the scene, and to the source on screen when the scene has a quick-switch list:
+// switch back to your slides and the notes you wrote on them are still there.
+function annKey(scene) {
+  const l = scene.layers.find((x) => x.type === 'display' && x.props.switchList?.length > 1);
+  return l && l.props.sourceId ? `${scene.id}|${l.props.sourceId}` : scene.id;
+}
+
 function annotatorFor(scene, create = true) {
-  let a = annotators.get(scene.id);
+  const key = annKey(scene);
+  let a = annotators.get(key);
   if (!a && create) {
     a = new Annotator({ width: LW, height: LH, scale: state.settings.width / LW });
     a.color = state.color;
     a.size = state.size;
     a.onTextRequest = openTextEntry;
-    annotators.set(scene.id, a);
+    annotators.set(key, a);
   }
   return a;
 }
@@ -85,7 +93,7 @@ async function boot() {
   compositor = new Compositor($('program'), { media, annotatorFor });
   compositor.setResolution(state.settings.width, state.settings.height);
   compositor.setScene(activeScene(), false);
-  media.onUpdate = (entry) => { renderLayers(); if (entry.error) maybeWarnPermission(entry.error); };
+  media.onUpdate = (entry) => { renderLayers(); renderSwitcher(); if (entry.error) maybeWarnPermission(entry.error); };
 
   setupStatic();
   setupStage();
@@ -153,7 +161,10 @@ async function maybeWarnPermission(msg) {
 }
 
 function syncMedia() {
-  const all = state.scenes.flatMap((s) => s.layers);
+  // Sources in a quick-switch list stay open, so switching is instant.
+  const all = state.scenes.flatMap((s) => s.layers.flatMap((l) => (l.type === 'display' && l.props.switchList
+    ? [l, ...l.props.switchList.map((e) => ({ type: 'display', props: { sourceId: e.sourceId } }))]
+    : [l])));
   media.sync(all);
 }
 
@@ -231,6 +242,7 @@ function renderAll() {
   renderProps();
   updateResPill();
   $('stage-chip').textContent = activeScene()?.name || '';
+  renderSwitcher();
 }
 
 function updateResPill() {
@@ -290,6 +302,7 @@ function switchScene(id) {
   renderLayers();
   renderProps();
   $('stage-chip').textContent = sc.name;
+  renderSwitcher();
   save();
 }
 
@@ -333,7 +346,7 @@ async function deleteScene(sc) {
   if (!await confirmModal('Delete scene?', `“${sc.name}” and its drawings will be removed.`, 'Delete', true)) return;
   const i = state.scenes.indexOf(sc);
   state.scenes.splice(i, 1);
-  annotators.delete(sc.id);
+  for (const k of [...annotators.keys()]) if (k === sc.id || k.startsWith(`${sc.id}|`)) annotators.delete(k);
   if (state.activeId === sc.id) {
     state.activeId = state.scenes[Math.max(0, i - 1)].id;
     compositor.setScene(activeScene(), false);
@@ -472,7 +485,7 @@ async function addSource(type) {
 }
 
 // ---------- screen / window picker ----------
-async function pickSource(layer) {
+async function pickSource(layer, { add = false } = {}) {
   let tab = 'screen';
   let sources = [];
   const grid = h('div', { class: 'src-grid' }, h('div', { class: 'hint' }, 'Looking for screens and windows…'));
@@ -496,16 +509,16 @@ async function pickSource(layer) {
       grid.appendChild(h('div', {
         class: 'src-item',
         onclick: () => {
-          layer.props.sourceId = s.id;
-          layer.props.sourceName = s.name;
-          layer.props.thumb = s.thumb;
-          layer.props.displayId = s.displayId;
-          layer.name = s.kind === 'screen' ? 'Screen' : 'Window';
           closeModal();
-          syncMedia();
-          renderLayers();
-          renderProps();
-          save();
+          const entry = srcEntry(s);
+          const list = layer.props.switchList;
+          if (add) { addToSwitch(entry, layer); return; }
+          if (list) {
+            // "Change" replaces the source that's on screen in the list too
+            const i = list.findIndex((e) => e.sourceId === layer.props.sourceId);
+            if (list.some((e) => e.sourceId === entry.sourceId)) { /* already there: just show it */ } else if (i >= 0) list[i] = entry; else list.push(entry);
+          }
+          activateSource(sceneOf(layer), layer, entry, { fade: false });
         },
       },
       s.thumb ? h('img', { src: s.thumb }) : h('div', { class: 'noimg' }),
@@ -518,13 +531,152 @@ async function pickSource(layer) {
   };
   renderTabs();
   openModal({
-    title: 'Share a screen or window',
+    title: add ? 'Add a screen or window to quick switch' : 'Share a screen or window',
     sub: 'Tip: to share one browser tab, pick that browser window and keep the tab in front.',
     tabs,
     body: grid,
     foot: [h('button', { class: 'btn ghost', onclick: load, html: icon('refresh') + '<span>Refresh</span>' })],
   });
   load();
+}
+
+// ================= quick switch =================
+// One screen layer can hold several screens/windows. Switch between them while recording
+// (Ctrl/⌘+Alt+S from any app); the camera, layout and each source's drawings stay put.
+const srcEntry = (s) => ({ sourceId: s.id, sourceName: s.name, thumb: s.thumb || null, displayId: s.displayId ?? null });
+const sceneOf = (layer) => state.scenes.find((sc) => sc.layers.includes(layer)) || activeScene();
+const switchLayerOf = (sc) => sc?.layers.find((l) => l.type === 'display' && l.props.switchList?.length) || null;
+
+function moveAnnotator(from, to) {
+  if (from === to || !annotators.has(from)) return;
+  annotators.set(to, annotators.get(from));
+  annotators.delete(from);
+}
+
+function activateSource(sc, l, entry, { fade = true } = {}) {
+  const active = sc === activeScene();
+  if (active) {
+    closeTextEntry(true);
+    if (drawing !== null) { annotatorFor(sc).pointerUp(); drawing = null; }
+    if (fade && l.props.sourceId !== entry.sourceId && state.settings.transition !== 'cut') compositor.fadeFromCurrent();
+  }
+  Object.assign(l.props, { sourceId: entry.sourceId, sourceName: entry.sourceName, thumb: entry.thumb, displayId: entry.displayId });
+  l.name = entry.sourceId.startsWith('screen') ? 'Screen' : 'Window';
+  if (active) {
+    const a = annotatorFor(sc);
+    a.tool = state.tool === 'select' ? state.lastDrawTool : state.tool;
+    a.color = state.color;
+    a.size = state.size;
+  }
+  syncMedia();
+  renderLayers();
+  renderProps();
+  renderSwitcher();
+  save();
+}
+
+function addToSwitch(entry, layer = null) {
+  const sc = layer ? sceneOf(layer) : activeScene();
+  let l = layer || switchLayerOf(sc) || sc.layers.find((x) => x.type === 'display');
+  if (!l) {
+    l = newLayer('display');
+    const firstNonColor = sc.layers.findIndex((x) => x.type !== 'color');
+    sc.layers.splice(firstNonColor < 0 ? sc.layers.length : firstNonColor, 0, l);
+  }
+  if (!l.props.switchList) {
+    l.props.switchList = l.props.sourceId
+      ? [{ sourceId: l.props.sourceId, sourceName: l.props.sourceName, thumb: l.props.thumb || null, displayId: l.props.displayId ?? null }]
+      : [];
+  }
+  const list = l.props.switchList;
+  const existing = list.find((e) => e.sourceId === entry.sourceId);
+  if (existing) {
+    Object.assign(existing, entry);
+  } else {
+    const before = annKey(sc);
+    list.push(entry);
+    moveAnnotator(before, annKey(sc)); // the first source keeps the drawing it already had
+  }
+  activateSource(sc, l, existing || entry);
+}
+
+function removeFromSwitch(l, entry) {
+  const sc = sceneOf(l);
+  const list = l.props.switchList;
+  const i = list.indexOf(entry);
+  if (i < 0) return;
+  if (entry.sourceId === l.props.sourceId && list.length > 1) activateSource(sc, l, list[i === 0 ? 1 : i - 1], { fade: false });
+  const before = annKey(sc);
+  list.splice(i, 1);
+  annotators.delete(`${sc.id}|${entry.sourceId}`);
+  moveAnnotator(before, annKey(sc));
+  if (!list.length) delete l.props.switchList;
+  syncMedia();
+  renderLayers();
+  renderProps();
+  renderSwitcher();
+  save();
+}
+
+// Next/previous source in the current scene; with no list, step through scenes instead.
+function stepSource(dir = 1) {
+  const sc = activeScene();
+  const l = sc?.layers.find((x) => x.type === 'display' && x.props.switchList?.length > 1);
+  if (!l) {
+    const i = state.scenes.indexOf(sc);
+    const n = state.scenes[(i + dir + state.scenes.length) % state.scenes.length];
+    if (n) switchScene(n.id);
+    return;
+  }
+  const list = l.props.switchList;
+  const i = list.findIndex((e) => e.sourceId === l.props.sourceId);
+  activateSource(sc, l, list[(i + dir + list.length) % list.length]);
+}
+
+function renderSwitcher() {
+  const bar = $('switcher');
+  if (!bar) return;
+  bar.innerHTML = '';
+  const sc = activeScene();
+  const l = switchLayerOf(sc);
+  const list = l?.props.switchList || [];
+  bar.hidden = list.length < 2;
+  if (bar.hidden) return;
+  list.forEach((e, i) => {
+    const m = media.entries.get(`display:${e.sourceId}`);
+    bar.appendChild(h('button', {
+      class: `sw ${e.sourceId === l.props.sourceId ? 'on' : ''} ${m?.error ? 'err' : ''}`,
+      title: m?.error ? `${e.sourceName} — ${m.error}` : e.sourceName,
+      onclick: () => activateSource(sc, l, e),
+    }, h('i', {}, String(i + 1)), h('span', {}, e.sourceName)));
+  });
+  bar.appendChild(h('button', { class: 'sw add', title: 'Add a screen or window', html: icon('plus'), onclick: () => pickSource(l, { add: true }) }));
+}
+
+function switchListProps(l) {
+  const s = h('div', { class: 'section' }, h('h3', {}, 'Quick switch'));
+  const list = l.props.switchList || [];
+  const key = state.info.platform === 'darwin' ? ['⌘', '⌥'] : ['Ctrl', 'Alt'];
+  if (!list.length) {
+    s.appendChild(h('p', { class: 'hint', style: { margin: '0 0 10px' } },
+      'Keep a few windows or screens ready (say, your slides and a browser) and jump between them while you record.'));
+  } else {
+    const box = h('div', { class: 'sw-list' });
+    list.forEach((e, i) => {
+      const m = media.entries.get(`display:${e.sourceId}`);
+      box.appendChild(h('div', { class: `sw-row ${e.sourceId === l.props.sourceId ? 'on' : ''}`, onclick: () => activateSource(sceneOf(l), l, e) },
+        h('i', {}, String(i + 1)),
+        e.thumb ? h('img', { src: e.thumb }) : h('img'),
+        h('div', {}, h('b', {}, e.sourceName), h('small', {}, m?.error || (e.sourceId.startsWith('screen') ? 'Entire screen' : 'Window'))),
+        h('button', { class: 'icon-btn sm', title: 'Remove from list', html: icon('x'), onclick: (ev) => { ev.stopPropagation(); removeFromSwitch(l, e); } })));
+    });
+    s.appendChild(box);
+  }
+  s.appendChild(h('button', { class: 'btn sm', style: { marginTop: '10px' }, onclick: () => pickSource(l, { add: true }), html: icon('plus') + '<span>Add screen or window</span>' }));
+  s.appendChild(h('p', { class: 'hint', style: { margin: '10px 0 0', lineHeight: '1.6' } },
+    h('kbd', {}, key[0]), h('kbd', {}, key[1]), h('kbd', {}, 'S'), ' switch from any app · ',
+    h('kbd', {}, key[0]), h('kbd', {}, key[1]), h('kbd', {}, 'W'), ' add the window you’re looking at (handy for a full-screen slideshow on another desktop)'));
+  return s;
 }
 
 // ================= properties panel =================
@@ -540,7 +692,7 @@ function renderProps() {
   general.appendChild(row('Name', h('div', { class: 'grow' }, nameInput)));
   el.appendChild(general);
 
-  if (l.type === 'display') el.appendChild(displayProps(l));
+  if (l.type === 'display') { el.appendChild(displayProps(l)); el.appendChild(switchListProps(l)); }
   if (l.type === 'camera') { el.appendChild(cameraProps(l)); el.appendChild(filterProps(l)); }
   if (l.type === 'image') el.appendChild(imageProps(l));
   if (l.type === 'text') el.appendChild(textProps(l));
@@ -1346,6 +1498,8 @@ function openShortcuts() {
     h('h3', { class: 'hint', style: { margin: '0 0 6px', textTransform: 'uppercase', letterSpacing: '1px', fontSize: '11px' } }, 'Work from any app'),
     h('div', { class: 'kb-grid' },
       rowK('Switch to scene 1–9', k(...mod, '1…9')),
+      rowK('Next screen / window', k(...mod, 'S')),
+      rowK('Add the window in front', k(...mod, 'W')),
       rowK('Start / stop recording', k(...mod, 'R')),
       rowK('Pause / resume', k(...mod, 'P')),
       rowK('Draw on screen', k(...mod, 'D')),
@@ -1354,6 +1508,7 @@ function openShortcuts() {
     h('h3', { class: 'hint', style: { margin: '18px 0 6px', textTransform: 'uppercase', letterSpacing: '1px', fontSize: '11px' } }, 'Inside the studio'),
     h('div', { class: 'kb-grid' },
       rowK('Scene 1–9', k('1…9')),
+      rowK('Next / previous screen', k('S', 'Shift S')),
       rowK('Select & move', k('V')),
       rowK('Pen', k('P')),
       rowK('Highlighter', k('H')),
@@ -1373,11 +1528,14 @@ function openShortcuts() {
 
 // ================= hotkeys =================
 function setupHotkeys() {
-  api.onHotkey((action) => {
+  api.onHotkey((action, data) => {
     if (action.startsWith('scene:')) {
       const sc = state.scenes[Number(action.slice(6)) - 1];
       if (sc) switchScene(sc.id);
-    } else if (action === 'record:toggle') toggleRecord();
+    } else if (action === 'source:next') stepSource(1);
+    else if (action === 'source:prev') stepSource(-1);
+    else if (action === 'source:add' && data?.id) addToSwitch(srcEntry(data));
+    else if (action === 'record:toggle') toggleRecord();
     else if (action === 'record:pause') recorder.togglePause();
     else if (action === 'mic:toggle') toggleMic();
     else if (action === 'stream:toggle') {
@@ -1401,6 +1559,7 @@ function setupHotkeys() {
       if (sc) switchScene(sc.id);
       return;
     }
+    if (k === 's') { stepSource(e.shiftKey ? -1 : 1); return; }
     const tools = { v: 'select', p: 'pen', h: 'highlighter', l: 'laser', t: 'text', a: 'arrow', n: 'line', r: 'rect', o: 'ellipse', e: 'eraser' };
     if (tools[k]) { setTool(tools[k]); return; }
     if (k === 'c') { ann.clear(); return; }
@@ -1433,4 +1592,4 @@ boot().catch((err) => {
 });
 
 // for debugging in DevTools
-window.__studio = { state, media, audio, recorder, streamer, newScene, toggleRecord, switchScene, setTool, annotatorFor, activeScene, openSettings, pickSource };
+window.__studio = { state, media, audio, recorder, streamer, newScene, toggleRecord, switchScene, setTool, annotatorFor, activeScene, openSettings, pickSource, addToSwitch, stepSource, srcEntry, annotators };
