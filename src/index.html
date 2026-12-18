@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'self' app:; img-src 'self' data: blob: app:; media-src 'self' blob: mediastream: app:; script-src 'self' app: 'wasm-unsafe-eval' blob:; worker-src 'self' blob: app:; style-src 'self' 'unsafe-inline' app:; connect-src 'self' app: data: blob:" />
+  <title>Boardcast Studio</title>
+  <link rel="stylesheet" href="./css/app.css" />
+</head>
+<body>
+  <!-- ===== Title bar ===== -->
+  <header class="titlebar">
+    <div class="brand">
+      <div class="logo"><span></span></div>
+      <div class="brand-name">Boardcast <b>Studio</b></div>
+    </div>
+    <div class="status" id="status">
+      <div class="pill rec" id="pill-rec" hidden><i></i><span id="rec-time">00:00:00</span></div>
+      <div class="pill live" id="pill-live" hidden><i></i>LIVE <span id="live-time">00:00</span><em id="live-kbps"></em></div>
+      <div class="pill quiet" id="pill-res">1080p · 30 fps</div>
+    </div>
+    <div class="title-actions">
+      <button class="icon-btn" id="btn-shortcuts" title="Keyboard shortcuts (?)"></button>
+      <button class="icon-btn" id="btn-settings" title="Settings"></button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- ===== Scenes ===== -->
+    <aside class="panel scenes">
+      <div class="panel-head">
+        <h2>Scenes</h2>
+        <button class="icon-btn sm" id="btn-add-scene" title="New scene"></button>
+      </div>
+      <div class="scene-list" id="scene-list"></div>
+      <div class="panel-foot hint" id="scene-hint">Press <kbd>1</kbd>–<kbd>9</kbd> · or <kbd id="mod-key">Ctrl</kbd><kbd>Alt</kbd><kbd>1</kbd> from any app</div>
+    </aside>
+
+    <!-- ===== Stage ===== -->
+    <section class="stage-wrap" id="stage-wrap">
+      <div class="stage" id="stage">
+        <canvas id="program"></canvas>
+        <canvas id="ui-layer"></canvas>
+        <div class="stage-chip" id="stage-chip"></div>
+        <div class="text-entry" id="text-entry" hidden><textarea id="text-input" rows="1" placeholder="Type…"></textarea></div>
+      </div>
+
+      <!-- Draw toolbar -->
+      <div class="toolbar" id="toolbar">
+        <button class="tool" data-tool="select" title="Select & move (V)"></button>
+        <span class="tsep"></span>
+        <button class="tool" data-tool="pen" title="Pen (P)"></button>
+        <button class="tool" data-tool="highlighter" title="Highlighter (H)"></button>
+        <button class="tool" data-tool="laser" title="Laser pointer (L)"></button>
+        <button class="tool" data-tool="text" title="Text (T)"></button>
+        <button class="tool" data-tool="arrow" title="Arrow (A) — hold Shift to snap"></button>
+        <button class="tool" data-tool="line" title="Line (N)"></button>
+        <button class="tool" data-tool="rect" title="Rectangle (R)"></button>
+        <button class="tool" data-tool="ellipse" title="Ellipse (O)"></button>
+        <button class="tool" data-tool="eraser" title="Eraser (E) — pen eraser end works too"></button>
+        <span class="tsep"></span>
+        <div class="colors" id="colors"></div>
+        <div class="size-pick" id="size-pick" title="Stroke size ([ and ])">
+          <button data-size="3"><i style="width:4px;height:4px"></i></button>
+          <button data-size="6"><i style="width:7px;height:7px"></i></button>
+          <button data-size="10"><i style="width:11px;height:11px"></i></button>
+          <button data-size="16"><i style="width:15px;height:15px"></i></button>
+        </div>
+        <span class="tsep"></span>
+        <button class="tool" id="btn-undo" title="Undo (Ctrl+Z)"></button>
+        <button class="tool" id="btn-redo" title="Redo (Ctrl+Shift+Z)"></button>
+        <button class="tool" id="btn-clear" title="Clear drawing (C)"></button>
+      </div>
+    </section>
+
+    <!-- ===== Sources + properties ===== -->
+    <aside class="panel inspector">
+      <div class="panel-head">
+        <h2>Sources</h2>
+        <div class="menu-anchor">
+          <button class="btn sm primary" id="btn-add-source"><span class="pl"></span>Add</button>
+          <div class="menu" id="add-menu" hidden>
+            <button data-add="display"><span data-ic="monitor"></span><div><b>Screen or window</b><small>Share a display, app or browser tab window</small></div></button>
+            <button data-add="camera"><span data-ic="camera"></span><div><b>Camera</b><small>Webcam bubble you can resize</small></div></button>
+            <button data-add="image"><span data-ic="image"></span><div><b>Image</b><small>Logo, slide or picture</small></div></button>
+            <button data-add="text"><span data-ic="text"></span><div><b>Name title</b><small>Lower-third with your name</small></div></button>
+            <button data-add="color"><span data-ic="square"></span><div><b>Color block</b><small>Shape or background panel</small></div></button>
+          </div>
+        </div>
+      </div>
+      <div class="layer-list" id="layer-list"></div>
+      <div class="props" id="props"></div>
+    </aside>
+  </main>
+
+  <!-- ===== Bottom dock ===== -->
+  <footer class="dock">
+    <div class="mixer">
+      <div class="strip" id="strip-mic">
+        <button class="icon-btn" id="btn-mic" title="Mute microphone (Ctrl+Alt+M)"></button>
+        <div class="strip-body">
+          <div class="strip-top">
+            <span class="strip-name" id="mic-name">Microphone</span>
+            <button class="chip" id="btn-voice" title="Voice processing"></button>
+          </div>
+          <div class="meter"><div class="meter-fill" id="meter-mic"></div><div class="meter-ticks"></div></div>
+        </div>
+      </div>
+      <div class="strip" id="strip-desk">
+        <button class="icon-btn" id="btn-desk" title="Computer sound"></button>
+        <div class="strip-body">
+          <div class="strip-top"><span class="strip-name">Computer sound</span><span class="strip-note" id="desk-note">Off</span></div>
+          <div class="meter"><div class="meter-fill" id="meter-desk"></div><div class="meter-ticks"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="transport">
+      <button class="rec-btn" id="btn-record" title="Start / stop recording (Ctrl+Alt+R)">
+        <span class="rec-dot"></span><span class="rec-label" id="rec-label">Record</span>
+      </button>
+      <button class="round-btn" id="btn-pause" title="Pause / resume (Ctrl+Alt+P)" disabled></button>
+      <div class="timer" id="timer">00:00:00</div>
+    </div>
+
+    <div class="dock-right">
+      <button class="btn ghost" id="btn-overlay" title="Draw over your whole screen (Ctrl+Alt+D)"><span data-ic="screen-draw"></span>Draw on screen</button>
+      <button class="btn live-btn" id="btn-live" title="Go live (Ctrl+Alt+L)"><span data-ic="live"></span><span id="live-label">Go Live</span></button>
+    </div>
+  </footer>
+
+  <!-- ===== Modals ===== -->
+  <div class="modal-root" id="modal-root" hidden></div>
+  <div class="toasts" id="toasts"></div>
+  <div id="media-pool" aria-hidden="true"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

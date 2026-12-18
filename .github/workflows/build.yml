@@ -1,0 +1,53 @@
+# Builds the installers: macOS (.dmg, Apple Silicon + Intel), Windows (.exe), Linux (.AppImage/.deb).
+# Run it from the Actions tab ("Run workflow"), or push a tag like v1.0.0.
+name: Build installers
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      # Apple Silicon build (ffmpeg for arm64 was installed by npm ci on this runner)
+      - run: npx electron-builder --mac --arm64 --publish never
+      # Intel build: swap in the x64 ffmpeg binary first
+      - run: |
+          rm -f node_modules/ffmpeg-static/ffmpeg
+          npm_config_arch=x64 node node_modules/ffmpeg-static/install.js
+          file node_modules/ffmpeg-static/ffmpeg
+          npx electron-builder --mac --x64 --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Boardcast-Studio-mac
+          path: dist/*.dmg
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npx electron-builder --win --x64 --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Boardcast-Studio-windows
+          path: dist/*.exe
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npx electron-builder --linux --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Boardcast-Studio-linux
+          path: |
+            dist/*.AppImage
+            dist/*.deb
